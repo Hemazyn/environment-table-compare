@@ -1,5 +1,5 @@
 import Papa from "papaparse";
-import type { ExportFormat, ExportScope, TableRow } from "@/lib/types";
+import type { ExportFilenameInput, ExportFormat } from "@/lib/types";
 
 export const CSV_MIME_TYPE = "text/csv;charset=utf-8";
 export const XLSX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -22,16 +22,17 @@ export function sanitizeSpreadsheetCell(value: string): string {
 /** Header and body cells are sanitized before either export format sees them. */
 export function buildExportMatrix(
   columns: readonly string[],
-  rows: readonly TableRow[],
+  rows: readonly (readonly string[])[],
 ): string[][] {
   const header = columns.map((column) => sanitizeSpreadsheetCell(column));
-  const body = rows.map((row) =>
-    columns.map((column) => sanitizeSpreadsheetCell(row.cells[column] ?? "")),
-  );
+  const body = rows.map((row) => row.map((cell) => sanitizeSpreadsheetCell(cell)));
   return [header, ...body];
 }
 
-export function serializeCsv(columns: readonly string[], rows: readonly TableRow[]): string {
+export function serializeCsv(
+  columns: readonly string[],
+  rows: readonly (readonly string[])[],
+): string {
   return Papa.unparse(buildExportMatrix(columns, rows), {
     newline: "\r\n",
   });
@@ -49,7 +50,7 @@ export function sanitizeSheetName(name: string): string {
 
 export async function createXlsxBlob(
   columns: readonly string[],
-  rows: readonly TableRow[],
+  rows: readonly (readonly string[])[],
   sheetName = "Data",
 ): Promise<Blob> {
   const { Workbook } = await import("exceljs");
@@ -62,7 +63,7 @@ export async function createXlsxBlob(
 
 export async function createExportBlob(
   columns: readonly string[],
-  rows: readonly TableRow[],
+  rows: readonly (readonly string[])[],
   format: ExportFormat,
   sheetName?: string,
 ): Promise<Blob> {
@@ -86,31 +87,19 @@ function sanitizeFilePart(value: string, fallback: string): string {
   return cleaned === "" ? fallback : cleaned;
 }
 
-export interface ExportFilenameInput {
-  environmentName: string;
-  format: ExportFormat;
-  scope: ExportScope;
-  count?: number;
-  rowIdentifier?: string;
-}
-
 export function buildExportFilename({
-  environmentName,
+  source,
+  target,
+  component,
   format,
   scope,
   count = 0,
-  rowIdentifier,
 }: ExportFilenameInput): string {
-  const base = sanitizeFilePart(environmentName, "environment");
-  let suffix = "filtered";
-
-  if (scope === "selected") {
-    suffix = `selected-${count}`;
-  } else if (scope === "row") {
-    suffix = `row-${sanitizeFilePart(rowIdentifier ?? "row", "row")}`;
-  }
-
-  return `${base}-${suffix}.${format}`;
+  const sourcePart = sanitizeFilePart(source, "source");
+  const targetPart = sanitizeFilePart(target, "target");
+  const componentPart = sanitizeFilePart(component, "results");
+  const suffix = scope === "selected" ? `selected-${count}` : "filtered";
+  return `${sourcePart}-vs-${targetPart}-${componentPart}-${suffix}.${format}`;
 }
 
 /** Triggers a browser download. No network request is made. */
@@ -128,7 +117,7 @@ export function downloadBlob(blob: Blob, filename: string): void {
 
 export interface DownloadRowsInput {
   columns: readonly string[];
-  rows: readonly TableRow[];
+  rows: readonly (readonly string[])[];
   format: ExportFormat;
   filename: string;
   sheetName?: string;

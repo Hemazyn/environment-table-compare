@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Environment Table Compare",
-  description: "Compare table exports from development, SIT and UAT in your browser.",
+  title: "T24 Environment Compare",
+  description:
+    "Compare T24 routines, VERSION and ENQUIRY definitions, table structures and configuration records between environments.",
 };
 
 const themeScript = `(() => {

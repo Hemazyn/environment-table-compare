@@ -1,466 +1,483 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Workspace } from "@/components/workspace";
-import { compareTables, summariseDifferences } from "@/lib/comparison";
-import { createSampleEnvironments } from "@/lib/sample-data";
+import { PROGRESS_STEPS } from "@/lib/constants";
+import type { ComponentType, ExportRequest } from "@/lib/types";
+import {
+  buildExport,
+  buildReportForEnvironments,
+  listComponents,
+  summariseReport,
+  type ListOptions,
+} from "@/server/compare/report";
+import {
+  getConfigRecordDetail,
+  getDefinitionDetail,
+  getRoutineDetail,
+  getTableDetail,
+} from "@/server/compare/engine";
+import { getMigrationCheckDetail } from "@/server/compare/checks";
+import { createConnector } from "@/server/config";
 
-async function loadSampleWorkspace(user: ReturnType<typeof userEvent.setup>): Promise<void> {
-  render(<Workspace />);
-  const sampleButtons = screen.getAllByRole("button", {
-    name: /load sample data/i,
-  });
-  const landingButton = sampleButtons[sampleButtons.length - 1];
-  if (!landingButton) {
-    throw new Error("Load sample button not found.");
-  }
-  await user.click(landingButton);
-  await screen.findByText("Showing 1 to 20 of 500");
+jest.setTimeout(30000);
+
+const ENVIRONMENTS = [
+  { id: "development", label: "Development", demo: true },
+  { id: "sit", label: "System Integration Testing (SIT)", demo: true },
+  { id: "uat", label: "User Acceptance Testing (UAT)", demo: true },
+];
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  } as unknown as Response;
 }
 
-function getRecordsPanel(): HTMLElement {
-  const panel = document.getElementById("records-panel");
-  if (!panel) {
-    throw new Error("Records panel not found.");
-  }
-  return panel;
+function ndjsonResponse(events: unknown[]): Response {
+  const text = events.map((event) => JSON.stringify(event)).join("\n");
+  return {
+    ok: true,
+    status: 200,
+    body: null,
+    text: async () => text,
+    json: async () => ({}),
+  } as unknown as Response;
 }
 
-function getDifferencesPanel(): HTMLElement {
-  const panel = document.getElementById("differences-panel");
-  if (!panel) {
-    throw new Error("Differences panel not found.");
+function parseBody(init?: RequestInit): Record<string, unknown> {
+  if (!init?.body) {
+    return {};
   }
-  return panel;
+  return JSON.parse(String(init.body)) as Record<string, unknown>;
 }
 
-describe("Workspace deletion, undo and selection", () => {
-  it("confirms a row deletion, leaves no empty page, and restores the row on Undo", async () => {
-    const user = userEvent.setup();
-    await loadSampleWorkspace(user);
+function toListOptions(body: Record<string, unknown>): ListOptions {
+  return {
+    source: body.source as ListOptions["source"],
+    target: body.target as ListOptions["target"],
+    query: typeof body.query === "string" ? body.query : "",
+    status: (body.status as ListOptions["status"]) ?? "all",
+    module: (body.module as ListOptions["module"]) ?? "all",
+    sort: typeof body.sort === "string" ? body.sort : "name",
+    direction: body.direction === "desc" ? "desc" : "asc",
+    page: typeof body.page === "number" ? body.page : 1,
+    dismissed: new Set(Array.isArray(body.dismissed) ? (body.dismissed as string[]) : []),
+  };
+}
 
-    const recordsPanel = getRecordsPanel();
-    const search = within(recordsPanel).getByLabelText("Search rows");
-    await user.type(search, "EMP-0001");
-    expect(within(recordsPanel).getByText("Showing 1 to 1 of 1")).toBeInTheDocument();
+const fetchMock = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url =
+    typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  if (url === "/api/environments") {
+    return jsonResponse({ environments: ENVIRONMENTS });
+  }
+  const body = parseBody(init);
+  const source = body.source as Parameters<typeof createConnector>[0] | undefined;
+  const target = body.target as Parameters<typeof createConnector>[0] | undefined;
 
-    const rowDeleteButton = within(recordsPanel).getByRole("button", {
-      name: "Delete row EMP-0001",
-    });
-    await user.click(rowDeleteButton);
-
-    let dialog = screen.getByRole("alertdialog");
-    expect(within(dialog).getByText("Delete row?")).toBeInTheDocument();
-    expect(dialog).toHaveTextContent("EMP-0001");
-    expect(dialog).toHaveTextContent("The original file is not changed. You can undo this action.");
-    const cancelButton = within(dialog).getByRole("button", {
-      name: "Cancel",
-    });
-    expect(cancelButton).toHaveFocus();
-
-    // Cancel keeps the row and returns focus to the row action.
-    await user.click(cancelButton);
-    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
-    expect(
-      within(recordsPanel).getByRole("button", {
-        name: "Delete row EMP-0001",
-      }),
-    ).toHaveFocus();
-    expect(within(recordsPanel).getByText("Showing 1 to 1 of 1")).toBeInTheDocument();
-
-    // Confirm deletes the row only in this session and shows Undo.
-    await user.click(
-      within(recordsPanel).getByRole("button", {
-        name: "Delete row EMP-0001",
-      }),
-    );
-    dialog = screen.getByRole("alertdialog");
-    await user.click(within(dialog).getByRole("button", { name: "Delete row" }));
-
-    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
-    expect(
-      within(recordsPanel).queryByRole("button", {
-        name: "Delete row EMP-0001",
-      }),
-    ).not.toBeInTheDocument();
-    expect(
-      within(recordsPanel).getByText("No rows match your search and filters"),
-    ).toBeInTheDocument();
-    expect(within(recordsPanel).getByText("Showing 0 to 0 of 0")).toBeInTheDocument();
-    const toastMessage = screen.getByText("Deleted 1 row from Development.");
-    const toast = toastMessage.closest('[role="status"]');
-    expect(toast).not.toBeNull();
-
-    await user.click(within(toast as HTMLElement).getByRole("button", { name: "Undo" }));
-
-    expect(screen.queryByText("Deleted 1 row from Development.")).not.toBeInTheDocument();
-    expect(
-      within(recordsPanel).getByRole("button", {
-        name: "Delete row EMP-0001",
-      }),
-    ).toBeInTheDocument();
-    expect(within(recordsPanel).getByText("Showing 1 to 1 of 1")).toBeInTheDocument();
-  });
-
-  it("selects the current page, keeps selection across pages and can select all matching rows", async () => {
-    const user = userEvent.setup();
-    await loadSampleWorkspace(user);
-    const recordsPanel = getRecordsPanel();
-
-    const headerCheckbox = within(recordsPanel).getByRole("checkbox", {
-      name: "Select all rows on this page",
-    });
-    await user.click(headerCheckbox);
-
-    expect(headerCheckbox).toBeChecked();
-    expect(within(recordsPanel).getByText(/^20 selected/)).toBeInTheDocument();
-    expect(
-      within(recordsPanel).getByRole("checkbox", {
-        name: "Select row EMP-0001",
-      }),
-    ).toBeChecked();
-
-    await user.click(within(recordsPanel).getByRole("button", { name: "Next page" }));
-    expect(within(recordsPanel).getByText("Showing 21 to 40 of 500")).toBeInTheDocument();
-    expect(headerCheckbox).not.toBeChecked();
-    expect(
-      within(recordsPanel).getByRole("checkbox", {
-        name: "Select row EMP-0021",
-      }),
-    ).not.toBeChecked();
-    expect(within(recordsPanel).getByText(/^20 selected/)).toBeInTheDocument();
-
-    await user.click(within(recordsPanel).getByRole("button", { name: "Previous page" }));
-    expect(within(recordsPanel).getByText("Showing 1 to 20 of 500")).toBeInTheDocument();
-    expect(headerCheckbox).toBeChecked();
-    expect(
-      within(recordsPanel).getByRole("checkbox", {
-        name: "Select row EMP-0001",
-      }),
-    ).toBeChecked();
-
-    await user.click(
-      within(recordsPanel).getByRole("button", {
-        name: "Select all matching rows (500)",
-      }),
-    );
-    expect(within(recordsPanel).getByText(/^500 selected/)).toBeInTheDocument();
-    expect(
-      within(recordsPanel).getByRole("button", {
-        name: "All matching rows selected",
-      }),
-    ).toBeDisabled();
-
-    await user.click(within(recordsPanel).getByRole("button", { name: "Clear selection" }));
-    expect(within(recordsPanel).getByText(/^0 selected/)).toBeInTheDocument();
-    expect(headerCheckbox).not.toBeChecked();
-  });
-
-  it("updates the Differences view when a row is deleted in Records", async () => {
-    const user = userEvent.setup();
-    await loadSampleWorkspace(user);
-
-    const sample = createSampleEnvironments();
-    const development = sample.find((environment) => environment.id === "development");
-    const sit = sample.find((environment) => environment.id === "sit");
-    if (!development || !sit) {
-      throw new Error("Sample environments are missing.");
+  if (url === "/api/compare") {
+    if (!source || !target) {
+      return jsonResponse({ error: "Choose two environments." }, 400);
     }
-    const before = summariseDifferences(
-      compareTables({
-        baselineColumns: development.columns,
-        baselineRows: development.rows,
-        environmentColumns: sit.columns,
-        environmentRows: sit.rows,
-        identifierColumn: "record_id",
-      }),
+    const report = await buildReportForEnvironments(source, target);
+    const summary = summariseReport(report, new Set());
+    return ndjsonResponse([
+      ...PROGRESS_STEPS.map((step) => ({ type: "progress", step })),
+      { type: "result", summary },
+      { type: "done" },
+    ]);
+  }
+
+  if (url === "/api/compare/export") {
+    if (!source || !target) {
+      return jsonResponse({ error: "Choose two environments." }, 400);
+    }
+    const result = await buildExport(
+      body.component as ComponentType,
+      toListOptions(body),
+      body.scope === "selected" ? "selected" : "filtered",
+      new Set(Array.isArray(body.selectedKeys) ? (body.selectedKeys as string[]) : []),
     );
-    expect(before["extra-row"]).toBe(12);
+    return jsonResponse(result);
+  }
 
-    const sitButton = screen.getByRole("button", {
-      name: /System Integration Testing \(SIT\) 500 rows/,
-    });
-    await user.click(sitButton);
-    expect(sitButton).toHaveAttribute("aria-pressed", "true");
-
-    const recordsPanel = getRecordsPanel();
-    await user.type(within(recordsPanel).getByLabelText("Search rows"), "EMP-9001");
-    expect(within(recordsPanel).getByText("Showing 1 to 1 of 1")).toBeInTheDocument();
-
-    await user.click(
-      within(recordsPanel).getByRole("button", {
-        name: "Delete row EMP-9001",
-      }),
+  if (url === "/api/compare/routine-detail" && source && target) {
+    const detail = await getRoutineDetail(
+      createConnector(source),
+      createConnector(target),
+      String(body.name),
     );
-    const dialog = screen.getByRole("alertdialog");
-    expect(within(dialog).getByText("Delete row?")).toBeInTheDocument();
-    await user.click(within(dialog).getByRole("button", { name: "Delete row" }));
+    return detail ? jsonResponse(detail) : jsonResponse({ error: "Not found." }, 404);
+  }
+  if (url === "/api/compare/definition-detail" && source && target) {
+    const detail = await getDefinitionDetail(
+      createConnector(source),
+      createConnector(target),
+      body.kind === "VERSION" ? "VERSION" : "ENQUIRY",
+      String(body.name),
+    );
+    return detail ? jsonResponse(detail) : jsonResponse({ error: "Not found." }, 404);
+  }
+  if (url === "/api/compare/table-detail" && source && target) {
+    const detail = await getTableDetail(
+      createConnector(source),
+      createConnector(target),
+      String(body.name),
+    );
+    return detail ? jsonResponse(detail) : jsonResponse({ error: "Not found." }, 404);
+  }
+  if (url === "/api/compare/config-record-detail" && source && target) {
+    const detail = await getConfigRecordDetail(
+      createConnector(source),
+      createConnector(target),
+      String(body.id),
+    );
+    return detail ? jsonResponse(detail) : jsonResponse({ error: "Not found." }, 404);
+  }
+  if (url === "/api/compare/t24-check-detail" && source && target) {
+    const detail = await getMigrationCheckDetail(
+      createConnector(source),
+      createConnector(target),
+      String(body.name),
+    );
+    return detail ? jsonResponse(detail) : jsonResponse({ error: "Not found." }, 404);
+  }
 
-    expect(
-      screen.getByText("Deleted 1 row from System Integration Testing (SIT)."),
-    ).toBeInTheDocument();
-
-    await user.click(screen.getByRole("tab", { name: /Differences/ }));
-    const differencesPanel = getDifferencesPanel();
-    expect(differencesPanel).not.toHaveAttribute("hidden");
-
-    const extraRowsLabel = within(differencesPanel).getByText("Extra rows");
-    const extraRowsCard = extraRowsLabel.parentElement;
-    expect(extraRowsCard).not.toBeNull();
-    expect(within(extraRowsCard as HTMLElement).getByText("11")).toBeInTheDocument();
-
-    await user.type(within(differencesPanel).getByLabelText("Search differences"), "EMP-9001");
-    expect(
-      within(differencesPanel).getByText("No differences match your search and filters"),
-    ).toBeInTheDocument();
-    expect(within(differencesPanel).queryByText("EMP-9001")).not.toBeInTheDocument();
-  });
+  const prefix = "/api/compare/";
+  if (url.startsWith(prefix) && source && target) {
+    const type = url.slice(prefix.length) as ComponentType;
+    return jsonResponse(await listComponents(type, toListOptions(body)));
+  }
+  throw new Error(`Unexpected fetch call: ${url}`);
 });
 
-describe("Workspace panel, import target and row editing", () => {
-  it("collapses and reopens the environments panel", async () => {
+const originalFetch = global.fetch;
+const originalCreateObjectURL = URL.createObjectURL;
+const originalRevokeObjectURL = URL.revokeObjectURL;
+
+beforeAll(() => {
+  URL.createObjectURL = jest.fn(() => "blob:test");
+  URL.revokeObjectURL = jest.fn();
+});
+
+afterAll(() => {
+  URL.createObjectURL = originalCreateObjectURL;
+  URL.revokeObjectURL = originalRevokeObjectURL;
+});
+
+beforeEach(() => {
+  fetchMock.mockClear();
+  global.fetch = fetchMock as unknown as typeof fetch;
+});
+
+afterEach(() => {
+  global.fetch = originalFetch;
+});
+
+async function runCompare(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  render(<Workspace />);
+  await screen.findByTestId("demo-badge");
+
+  await user.click(screen.getByRole("combobox", { name: "Source environment" }));
+  await user.click(screen.getByRole("option", { name: /Development/ }));
+  await user.click(screen.getByRole("combobox", { name: "Target environment" }));
+  await user.click(screen.getByRole("option", { name: /System Integration Testing/ }));
+  await user.click(screen.getByRole("button", { name: "Compare" }));
+  await screen.findByText(/Showing 1 to 20 of \d+/, {}, { timeout: 5000 });
+}
+
+describe("T24 Environment Compare screen", () => {
+  it("shows two environment dropdowns, compare progress, summary and five tabs", async () => {
     const user = userEvent.setup();
-    await loadSampleWorkspace(user);
+    render(<Workspace />);
 
-    const panel = document.getElementById("environments-panel");
-    expect(panel).not.toBeNull();
-    expect(panel).not.toHaveAttribute("hidden");
-    const headerToggle = screen.getByRole("button", { name: "Hide environments panel" });
-    expect(headerToggle).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByTestId("demo-badge")).toHaveTextContent("Demo data");
+    expect(screen.getByText("T24 Environment Compare")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Source environment" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Target environment" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Compare" })).toBeDisabled();
+    expect(screen.queryByRole("combobox", { name: /baseline/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /upload|choose files/i })).not.toBeInTheDocument();
 
-    await user.click(
-      within(panel as HTMLElement).getByRole("button", {
-        name: "Collapse environments panel",
-      }),
-    );
+    await user.click(screen.getByRole("combobox", { name: "Source environment" }));
+    await user.click(screen.getByRole("option", { name: /^Development/ }));
+    await user.click(screen.getByRole("combobox", { name: "Target environment" }));
 
-    expect(panel).toHaveAttribute("hidden");
-    expect(screen.getByRole("button", { name: "Show environments panel" })).toHaveAttribute(
-      "aria-expanded",
-      "false",
-    );
-    expect(screen.getByRole("button", { name: "Show environments" })).toBeInTheDocument();
-    expect(within(getRecordsPanel()).getByText("Showing 1 to 20 of 500")).toBeInTheDocument();
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Show environments panel" })).toHaveFocus();
-    });
+    // The source environment cannot be selected as the target.
+    const developmentOption = screen.getByRole("option", { name: /^Development/ });
+    expect(developmentOption).toHaveAttribute("aria-disabled", "true");
 
-    await user.click(screen.getByRole("button", { name: "Show environments panel" }));
-    expect(panel).not.toHaveAttribute("hidden");
-    expect(screen.getByRole("button", { name: "Hide environments panel" })).toHaveAttribute(
-      "aria-expanded",
-      "true",
-    );
-  });
+    await user.click(screen.getByRole("option", { name: /System Integration Testing/ }));
+    await user.click(screen.getByRole("button", { name: "Compare" }));
 
-  it("edits a row with identifier validation and updates the Differences view", async () => {
-    const user = userEvent.setup();
-    await loadSampleWorkspace(user);
+    await screen.findByText(/Showing 1 to 20 of \d+/, {}, { timeout: 5000 });
 
-    const sample = createSampleEnvironments();
-    const development = sample.find((environment) => environment.id === "development");
-    const sit = sample.find((environment) => environment.id === "sit");
-    if (!development || !sit) {
-      throw new Error("Sample environments are missing.");
-    }
-    const sitDifferences = compareTables({
-      baselineColumns: development.columns,
-      baselineRows: development.rows,
-      environmentColumns: sit.columns,
-      environmentRows: sit.rows,
-      identifierColumn: "record_id",
-    });
-    const changed = sitDifferences.find(
-      (item) => item.type === "changed-value" && item.identifier !== null && item.column !== null,
-    );
-    if (!changed || changed.identifier === null || changed.column === null) {
-      throw new Error("The SIT sample has no changed value to edit.");
-    }
-    const changedBefore = sitDifferences.filter((item) => item.type === "changed-value").length;
+    const progress = screen.getByRole("list", { name: "Comparison progress" });
+    expect(within(progress).getAllByRole("listitem")).toHaveLength(PROGRESS_STEPS.length);
+    expect(progress).toHaveTextContent("Connecting to environments");
+    expect(progress).toHaveTextContent("Extracting routines");
+    expect(progress).toHaveTextContent("Extracting VERSION and ENQUIRY definitions");
+    expect(progress).toHaveTextContent("Extracting table structures");
+    expect(progress).toHaveTextContent("Extracting configuration records");
+    expect(progress).toHaveTextContent("Extracting T24 migration records");
+    expect(progress).toHaveTextContent("Comparing results");
 
-    await user.click(
-      screen.getByRole("button", {
-        name: /System Integration Testing \(SIT\) 500 rows/,
-      }),
-    );
-    const recordsPanel = getRecordsPanel();
-    await user.type(within(recordsPanel).getByLabelText("Search rows"), changed.identifier);
-    expect(within(recordsPanel).getByText("Showing 1 to 1 of 1")).toBeInTheDocument();
+    const summary = screen.getByRole("region", { name: "Comparison summary" });
+    expect(summary).toHaveTextContent("Matching");
+    expect(summary).toHaveTextContent("Different");
+    expect(summary).toHaveTextContent("Only in source");
+    expect(summary).toHaveTextContent("Only in target");
+    expect(summary).toHaveTextContent("Some items could not be extracted");
 
-    const editButton = within(recordsPanel).getByRole("button", {
-      name: `Edit row ${changed.identifier}`,
-    });
-    await user.click(editButton);
-
-    let dialog = screen.getByRole("dialog", { name: "Edit row" });
-    expect(within(dialog).getByLabelText(/^record_id/)).toHaveFocus();
-    expect(within(dialog).getByText(/the original file is not changed/i)).toBeInTheDocument();
-    expect(within(dialog).getByLabelText(changed.column)).toHaveValue(
-      changed.environmentValue ?? "",
-    );
-
-    // Cancel closes the editor without saving and returns focus to the action.
-    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(editButton).toHaveFocus();
-    expect(
-      within(recordsPanel).getByRole("button", { name: `Edit row ${changed.identifier}` }),
-    ).toBeInTheDocument();
-
-    await user.click(editButton);
-    dialog = screen.getByRole("dialog", { name: "Edit row" });
-    const identifierInput = within(dialog).getByLabelText(/^record_id/);
-    const conflictIdentifier = changed.identifier === "EMP-0001" ? "EMP-0500" : "EMP-0001";
-
-    // A repeated identifier is rejected inside the dialog.
-    await user.clear(identifierInput);
-    await user.type(identifierInput, conflictIdentifier);
-    await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
-    expect(within(dialog).getByRole("alert")).toHaveTextContent(/already used by another row/i);
-    expect(screen.getByRole("dialog", { name: "Edit row" })).toBeInTheDocument();
-
-    // A blank identifier is also rejected.
-    await user.clear(identifierInput);
-    await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
-    expect(within(dialog).getByRole("alert")).toHaveTextContent(/identifier value is required/i);
-
-    // Restore the identifier, set the changed cell back to the baseline value.
-    await user.type(identifierInput, changed.identifier);
-    const changedField = within(dialog).getByLabelText(changed.column);
-    await user.clear(changedField);
-    await user.type(changedField, changed.baselineValue ?? "");
-    await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
-
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(within(recordsPanel).getByText("Showing 1 to 1 of 1")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("tab", { name: /Differences/ }));
-    const differencesPanel = getDifferencesPanel();
-    const changedLabel = within(differencesPanel).getByText("Changed values");
-    const changedCard = changedLabel.parentElement;
-    expect(changedCard).not.toBeNull();
-    expect(
-      within(changedCard as HTMLElement).getByText(String(changedBefore - 1)),
-    ).toBeInTheDocument();
-  });
-
-  it("imports a file into the selected environment when Import as is set to replace", async () => {
-    const user = userEvent.setup();
-    await loadSampleWorkspace(user);
-
-    const environmentsPanel = document.getElementById("environments-panel");
-    if (!environmentsPanel) {
-      throw new Error("Environments panel not found.");
-    }
-
-    const importAs = within(environmentsPanel).getByRole("combobox", { name: "Import as" });
-    expect(importAs).toHaveTextContent("New environment");
-    await user.click(importAs);
-    await user.click(screen.getByRole("option", { name: "Replace selected: Development" }));
-    expect(importAs).toHaveTextContent("Replace selected: Development");
-    expect(
-      within(environmentsPanel).getByText("Drop one file to replace the selected environment"),
-    ).toBeInTheDocument();
-
-    const csv =
-      "record_id,full_name,status\nEMP-0001,Ada Fresh,Active\nEMP-0002,Bola Fresh,On leave\n";
-    const file = new File([csv], "development-fresh.csv", { type: "text/csv" });
-    // jsdom does not implement Blob.text(), so provide it for the CSV reader.
-    Object.defineProperty(file, "text", { value: () => Promise.resolve(csv) });
-    await user.upload(screen.getByLabelText("Choose table files"), file);
-
-    await screen.findByText("Ada Fresh");
-    expect(screen.getByText("Bola Fresh")).toBeInTheDocument();
-    expect(screen.getByText("Showing 1 to 2 of 2")).toBeInTheDocument();
-    expect(within(environmentsPanel).getByText(/development-fresh\.csv/)).toBeInTheDocument();
-    expect(
-      within(environmentsPanel).getByRole("button", {
-        name: /Development.*2 rows.*development-fresh\.csv/,
-      }),
-    ).toHaveAttribute("aria-pressed", "true");
-    expect(within(environmentsPanel).getAllByRole("button", { name: /^Remove / })).toHaveLength(3);
-    expect(
-      within(environmentsPanel).getByRole("combobox", { name: "Import as" }),
-    ).toHaveTextContent("New environment");
-  });
-
-  it("adds rows to the selected environment and restores a deleted row by identifier", async () => {
-    const user = userEvent.setup();
-    await loadSampleWorkspace(user);
-
-    const recordsPanel = getRecordsPanel();
-    await user.click(within(recordsPanel).getByRole("button", { name: "Delete row EMP-0001" }));
-    const deleteDialog = screen.getByRole("alertdialog");
-    await user.click(within(deleteDialog).getByRole("button", { name: "Delete row" }));
-    expect(within(recordsPanel).getByText("Showing 1 to 20 of 499")).toBeInTheDocument();
-
-    const environmentsPanel = document.getElementById("environments-panel");
-    if (!environmentsPanel) {
-      throw new Error("Environments panel not found.");
-    }
-
-    const importAs = within(environmentsPanel).getByRole("combobox", { name: "Import as" });
-    await user.click(importAs);
-    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
-      "New environment",
-      "Replace selected: Development",
-      "Add to selected: Development",
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      "Routines",
+      "VERSION and ENQUIRY definitions",
+      "Table structures",
+      "Configuration records",
+      "T24 migration checks",
     ]);
-    await user.click(screen.getByRole("option", { name: "Add to selected: Development" }));
-    expect(importAs).toHaveTextContent("Add to selected: Development");
-    expect(
-      within(environmentsPanel).getByText(
-        "Drop files to add or update rows in the selected environment",
-      ),
-    ).toBeInTheDocument();
 
-    const sample = createSampleEnvironments();
-    const development = sample.find((environment) => environment.id === "development");
-    if (!development) {
-      throw new Error("Development sample environment is missing.");
+    const compareCall = fetchMock.mock.calls.find(([input]) => input === "/api/compare");
+    expect(compareCall).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([input]) => input === "/api/compare/routines")).toBe(true);
+  });
+
+  it("filters on the server, opens routine detail with highlighted lines, and switches tabs", async () => {
+    const user = userEvent.setup();
+    await runCompare(user);
+
+    await user.click(screen.getByRole("combobox", { name: "Status" }));
+    await user.click(screen.getByRole("option", { name: "Extraction failed" }));
+
+    await screen.findByText("Showing 1 to 2 of 2", {}, { timeout: 5000 });
+    expect(screen.getAllByText("Extraction failed").length).toBeGreaterThan(1);
+    const failedCall = fetchMock.mock.calls.findLast(
+      ([input]) => input === "/api/compare/routines",
+    );
+    expect(parseBody(failedCall?.[1] as RequestInit).status).toBe("extraction-failed");
+
+    await user.click(screen.getByRole("combobox", { name: "Module" }));
+    await user.click(screen.getByRole("option", { name: "Customer" }));
+    await waitFor(() => {
+      const moduleCall = fetchMock.mock.calls.findLast(
+        ([input]) => input === "/api/compare/routines",
+      );
+      expect(parseBody(moduleCall?.[1] as RequestInit).module).toBe("Customer");
+    });
+
+    await user.click(screen.getByRole("combobox", { name: "Module" }));
+    await user.click(screen.getByRole("option", { name: "All modules" }));
+    await user.click(screen.getByRole("combobox", { name: "Status" }));
+    await user.click(screen.getByRole("option", { name: "Different" }));
+    await screen.findByText(/Showing 1 to 20 of \d+/, {}, { timeout: 5000 });
+
+    const viewButton = screen.getAllByRole("button", { name: /^View / })[0];
+    if (!viewButton) {
+      throw new Error("Expected a View action.");
     }
-    const addedId = "EMP-8001";
-    const makeValues = (recordId: string, email: string, fill: string) =>
-      development.columns.map((column) => {
-        if (column === "record_id") {
-          return recordId;
-        }
-        if (column === "email") {
-          return email;
-        }
-        return fill;
+    await user.click(viewButton);
+
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => {
+      expect(dialog.querySelectorAll('[data-changed="true"]').length).toBeGreaterThan(0);
+    });
+    expect(dialog).toHaveTextContent("Source: Development");
+    expect(dialog).toHaveTextContent("Target: System Integration Testing (SIT)");
+    await user.click(within(dialog).getByRole("button", { name: "Close detail" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "Table structures" }));
+    await waitFor(
+      () => {
+        expect(fetchMock.mock.calls.some(([input]) => input === "/api/compare/tables")).toBe(true);
+      },
+      { timeout: 5000 },
+    );
+    await waitFor(() => {
+      expect(screen.queryByText("Loading results…")).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("columnheader", { name: /Value structure/i })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("combobox", { name: "Status" }));
+    await user.click(screen.getByRole("option", { name: "Different" }));
+    await screen.findByText("Showing 1 to 14 of 14", {}, { timeout: 5000 });
+
+    const tableViewButton = screen.getAllByRole("button", { name: /^View / })[0];
+    if (tableViewButton) {
+      await user.click(tableViewButton);
+      const tableDialog = await screen.findByRole("dialog");
+      await waitFor(() => {
+        expect(tableDialog.querySelectorAll('[data-changed="true"]').length).toBeGreaterThan(0);
       });
-    const csv = `${development.columns.join(",")}\n${makeValues(
-      "EMP-0001",
-      "restored.person@example.test",
-      "Restored",
-    ).join(",")}\n${makeValues(addedId, "added.person@example.test", "Added").join(",")}\n`;
-    const file = new File([csv], "development-added.csv", { type: "text/csv" });
-    // jsdom does not implement Blob.text(), so provide it for the CSV reader.
-    Object.defineProperty(file, "text", { value: () => Promise.resolve(csv) });
-    await user.upload(screen.getByLabelText("Choose table files"), file);
+      await user.click(within(tableDialog).getByRole("button", { name: "Close detail" }));
+    }
 
-    await within(environmentsPanel).findByText(/501 rows · Sample data \+ development-added\.csv/);
-    expect(within(environmentsPanel).getAllByRole("button", { name: /^Remove / })).toHaveLength(3);
-    expect(
-      within(environmentsPanel).getByRole("button", {
-        name: /Development.*501 rows.*Sample data \+ development-added\.csv/,
-      }),
-    ).toHaveAttribute("aria-pressed", "true");
-    expect(
-      within(environmentsPanel).getByRole("combobox", { name: "Import as" }),
-    ).toHaveTextContent("Add to selected: Development");
+    await user.click(screen.getByRole("tab", { name: "Configuration records" }));
+    await waitFor(
+      () => {
+        expect(
+          fetchMock.mock.calls.some(([input]) => input === "/api/compare/config-records"),
+        ).toBe(true);
+      },
+      { timeout: 5000 },
+    );
+    await waitFor(() => {
+      expect(screen.queryByText("Loading results…")).not.toBeInTheDocument();
+    });
 
-    const search = within(recordsPanel).getByLabelText("Search rows");
-    await user.type(search, "EMP-0001");
-    expect(within(recordsPanel).getByText("Showing 1 to 1 of 1")).toBeInTheDocument();
-    expect(within(recordsPanel).getByText("restored.person@example.test")).toBeInTheDocument();
+    await user.click(screen.getByRole("combobox", { name: "Status" }));
+    await user.click(screen.getByRole("option", { name: "Different" }));
+    await screen.findByText(/Showing 1 to 20 of \d+/, {}, { timeout: 5000 });
+    const configViewButton = screen.getAllByRole("button", { name: /^View / })[0];
+    if (configViewButton) {
+      await user.click(configViewButton);
+      const recordDialog = await screen.findByRole("dialog");
+      await waitFor(() => {
+        expect(recordDialog.querySelectorAll('[data-changed="true"]').length).toBeGreaterThan(0);
+      });
+      expect(recordDialog).toHaveTextContent(/MV \d+ · SV \d+/);
+      await user.click(within(recordDialog).getByRole("button", { name: "Close detail" }));
+    }
 
-    await user.clear(search);
-    await user.type(search, addedId);
-    expect(within(recordsPanel).getByText("Showing 1 to 1 of 1")).toBeInTheDocument();
-    expect(within(recordsPanel).getByText("added.person@example.test")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "T24 migration checks" }));
+    await waitFor(
+      () => {
+        expect(fetchMock.mock.calls.some(([input]) => input === "/api/compare/t24-checks")).toBe(
+          true,
+        );
+      },
+      { timeout: 5000 },
+    );
+    await waitFor(() => {
+      expect(screen.queryByText("Loading results…")).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("columnheader", { name: "Component" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("combobox", { name: "Status" }));
+    await user.click(screen.getByRole("option", { name: "Extraction failed" }));
+    await screen.findByText("Showing 1 to 1 of 1", {}, { timeout: 5000 });
+    expect(screen.getAllByText("OFS.SOURCE.IRIS.IN").length).toBeGreaterThan(0);
+
+    const checkViewButton = screen.getAllByRole("button", { name: /^View / })[0];
+    if (!checkViewButton) {
+      throw new Error("Expected a View action for a T24 check.");
+    }
+    await user.click(checkViewButton);
+    const checkDialog = await screen.findByRole("dialog");
+    expect(checkDialog).toHaveTextContent("Check findings");
+    expect(checkDialog).toHaveTextContent(/Extraction failed/i);
+    await user.click(within(checkDialog).getByRole("button", { name: "Close detail" }));
+  });
+
+  it("dismisses one or many results and restores them with Undo", async () => {
+    const user = userEvent.setup();
+    await runCompare(user);
+
+    await user.click(screen.getByRole("combobox", { name: "Status" }));
+    await user.click(screen.getByRole("option", { name: "Extraction failed" }));
+    await screen.findByText("Showing 1 to 2 of 2", {}, { timeout: 5000 });
+
+    const dismissButton = screen.getAllByRole("button", { name: /^Dismiss / })[0];
+    if (!dismissButton) {
+      throw new Error("Expected a Dismiss action.");
+    }
+    await user.click(dismissButton);
+    await screen.findByText("Showing 1 to 1 of 1", {}, { timeout: 5000 });
     expect(
-      within(recordsPanel).getByRole("button", { name: `Delete row ${addedId}` }),
+      screen.getByText("Dismissed 1 result from the report. The environments are not changed."),
     ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    await screen.findByText("Showing 1 to 2 of 2", {}, { timeout: 5000 });
+
+    const checkboxes = screen.getAllByRole("checkbox");
+    const selectAll = checkboxes[0];
+    if (!selectAll) {
+      throw new Error("Expected a select-all checkbox.");
+    }
+    await user.click(selectAll);
+    await user.click(screen.getByRole("button", { name: "Dismiss 2 selected results" }));
+    await screen.findByText("No results match your search and filters", {}, { timeout: 5000 });
+    expect(
+      screen.getByText("Dismissed 2 results from the report. The environments are not changed."),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    await screen.findByText("Showing 1 to 2 of 2", {}, { timeout: 5000 });
+  });
+
+  it("keeps selection across pages and exports selected results", async () => {
+    const user = userEvent.setup();
+    const anchorClick = jest
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+    try {
+      await runCompare(user);
+
+      const checkboxes = screen.getAllByRole("checkbox");
+      const firstRowCheckbox = checkboxes[1];
+      if (!firstRowCheckbox) {
+        throw new Error("Expected a row checkbox.");
+      }
+      await user.click(firstRowCheckbox);
+      expect(screen.getByText("1 selected")).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "Next page" }));
+      await screen.findByText(/Showing 21 to 40 of \d+/, {}, { timeout: 5000 });
+      expect(screen.getByText("1 selected")).toBeInTheDocument();
+
+      await user.click(screen.getByRole("combobox", { name: "Export scope" }));
+      await user.click(screen.getByRole("option", { name: /Selected \(1\)/ }));
+      await user.click(screen.getByRole("button", { name: "Export CSV" }));
+
+      await waitFor(() => {
+        const exportCall = fetchMock.mock.calls.find(([input]) => input === "/api/compare/export");
+        expect(exportCall).toBeTruthy();
+        const body = parseBody(exportCall?.[1] as RequestInit) as unknown as ExportRequest;
+        expect(body.scope).toBe("selected");
+        expect(body.selectedKeys).toHaveLength(1);
+        expect(body.selectedKeys?.[0]).toMatch(/^routine:/);
+        expect(body.component).toBe("routines");
+      });
+      await waitFor(() => {
+        expect(anchorClick).toHaveBeenCalled();
+      });
+    } finally {
+      anchorClick.mockRestore();
+    }
+  });
+
+  it("shows a clear error when the comparison stream fails", async () => {
+    const user = userEvent.setup();
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : String(input);
+      if (url === "/api/environments") {
+        return jsonResponse({ environments: ENVIRONMENTS });
+      }
+      if (url === "/api/compare") {
+        return ndjsonResponse([
+          { type: "progress", step: "connecting" },
+          { type: "error", message: "The real T24 connector is not implemented." },
+        ]);
+      }
+      throw new Error(`Unexpected fetch call: ${url}`);
+    }) as unknown as typeof fetch;
+
+    render(<Workspace />);
+    await screen.findByTestId("demo-badge");
+    await user.click(screen.getByRole("combobox", { name: "Source environment" }));
+    await user.click(screen.getByRole("option", { name: /^Development/ }));
+    await user.click(screen.getByRole("combobox", { name: "Target environment" }));
+    await user.click(screen.getByRole("option", { name: /System Integration Testing/ }));
+    await user.click(screen.getByRole("button", { name: "Compare" }));
+
+    expect(
+      await screen.findByText("The real T24 connector is not implemented."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
   });
 });
