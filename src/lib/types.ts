@@ -1,84 +1,57 @@
-export type CellValue = string;
+export type SortDirection = "asc" | "desc";
 
-/** A data row uses a stable internal id so undo can restore it in place. */
-export interface TableRow {
-  id: string;
-  cells: Record<string, CellValue>;
+export type ModuleName =
+  | "Customer"
+  | "Account"
+  | "Arrangement Architecture"
+  | "Lending"
+  | "Funds Transfer"
+  | "Standing Orders"
+  | "Close of Business"
+  | "Other";
+
+export type EnvironmentId = "development" | "sit" | "uat";
+
+export interface EnvironmentOption {
+  id: EnvironmentId;
+  label: string;
+  demo: boolean;
 }
 
-export interface ParsedTable {
-  columns: string[];
-  rows: TableRow[];
+export type ComparisonStatus =
+  "matching" | "different" | "only-source" | "only-target" | "extraction-failed";
+
+export type StatusFilter = "all" | ComparisonStatus;
+
+export interface CompareSummary {
+  matching: number;
+  different: number;
+  onlySource: number;
+  onlyTarget: number;
+  failed: number;
 }
 
-export type EnvironmentKind = "sample" | "file";
+export type ComponentType = "routines" | "definitions" | "tables" | "config-records" | "t24-checks";
 
-export interface Environment {
-  id: string;
-  name: string;
-  sourceName: string;
-  columns: string[];
-  /** Original rows. A deleted row stays here so Undo can restore it. */
-  rows: TableRow[];
-  deletedRowIds: string[];
-  kind: EnvironmentKind;
-  /** Increases when a new file replaces this environment's table. */
-  revision: number;
-}
+export type CheckCategory =
+  | "Environment parameters"
+  | "Code packaging"
+  | "Local fields & metadata"
+  | "Batch & services"
+  | "Reference & security data";
 
-export interface WorkspaceState {
-  environments: Environment[];
-  baselineId: string | null;
-  identifierColumn: string | null;
-  selectedEnvironmentId: string | null;
-  nextEnvironmentNumber: number;
-}
+export type CheckSeverity = "info" | "warning" | "error";
 
-export type ImportIssueCode =
-  | "empty-file"
-  | "unsupported-type"
-  | "empty-table"
-  | "empty-header"
-  | "duplicate-column"
-  | "extra-values"
-  | "parse-error"
-  | "read-error"
-  | "missing-identifier-column"
-  | "empty-identifier"
-  | "duplicate-identifier"
-  | "no-identifier-candidate"
-  | "column-mismatch"
-  | "import-target";
-
-export interface ImportIssue {
-  code: ImportIssueCode;
+export interface CheckFinding {
+  severity: CheckSeverity;
   message: string;
 }
 
-export interface ImportFailure {
-  fileName: string;
-  issues: ImportIssue[];
-}
+export type RoutineLanguage = "InfoBasic" | "Java";
 
-export type ParseResult = { ok: true; table: ParsedTable } | { ok: false; issues: ImportIssue[] };
+export type DefinitionKind = "VERSION" | "ENQUIRY";
 
-export type DifferenceType =
-  "missing-row" | "extra-row" | "changed-value" | "missing-column" | "extra-column";
-
-export interface DifferenceItem {
-  id: string;
-  type: DifferenceType;
-  /** Null for column-level differences. */
-  identifier: string | null;
-  /** Null for row-level differences. */
-  column: string | null;
-  baselineValue: string | null;
-  environmentValue: string | null;
-}
-
-export type DifferenceSummary = Record<DifferenceType, number>;
-
-export type SortDirection = "asc" | "desc";
+export type DiffKind = "same" | "different" | "only-source" | "only-target";
 
 export interface PaginationInfo {
   page: number;
@@ -89,13 +62,242 @@ export interface PaginationInfo {
   to: number;
 }
 
+export interface MultiValuePositionDiff {
+  /** 1-based multi-value position. */
+  multiValue: number;
+  /** 1-based sub-value position. */
+  subValue: number;
+  source: string | null;
+  target: string | null;
+  kind: DiffKind;
+}
+
+export interface MultiValueFieldDiff {
+  field: string;
+  kind: DiffKind;
+  positions: MultiValuePositionDiff[];
+}
+
+export interface RoutineDiffRow {
+  sourceLine: number | null;
+  sourceText: string | null;
+  targetLine: number | null;
+  targetText: string | null;
+  changed: boolean;
+}
+
+export interface TableFieldView {
+  name: string;
+  type: string;
+  length: number;
+  valueStructure: "single" | "multi" | "sub";
+}
+
+export type TableFieldChange =
+  "missing-in-source" | "missing-in-target" | "type" | "length" | "value-structure";
+
+export interface TableFieldDiffRow {
+  name: string;
+  source: TableFieldView | null;
+  target: TableFieldView | null;
+  changes: TableFieldChange[];
+}
+
+export interface RoutineListItem {
+  key: string;
+  name: string;
+  module: ModuleName;
+  status: ComparisonStatus;
+  language: RoutineLanguage;
+  changedLines: number;
+  error: string | null;
+}
+
+export interface DefinitionListItem {
+  key: string;
+  kind: DefinitionKind;
+  name: string;
+  module: ModuleName;
+  status: ComparisonStatus;
+  changedFields: number;
+  error: string | null;
+}
+
+export interface TableListItem {
+  key: string;
+  name: string;
+  module: ModuleName;
+  status: ComparisonStatus;
+  fieldDifferences: number;
+  typeDifferences: number;
+  structureDifferences: number;
+  error: string | null;
+}
+
+export interface ConfigRecordListItem {
+  key: string;
+  id: string;
+  module: ModuleName;
+  status: ComparisonStatus;
+  changedPositions: number;
+  error: string | null;
+}
+
+export interface MigrationCheckListItem {
+  key: string;
+  name: string;
+  componentType: string;
+  category: CheckCategory;
+  module: ModuleName;
+  status: ComparisonStatus;
+  errors: number;
+  warnings: number;
+  infos: number;
+  findings: CheckFinding[];
+  error: string | null;
+}
+
+export type ComponentListItem =
+  | RoutineListItem
+  | DefinitionListItem
+  | TableListItem
+  | ConfigRecordListItem
+  | MigrationCheckListItem;
+
+export interface ComponentListRequest {
+  source: EnvironmentId;
+  target: EnvironmentId;
+  query?: string;
+  status?: StatusFilter;
+  module?: ModuleName | "all";
+  sort?: string;
+  direction?: SortDirection;
+  page?: number;
+  dismissed?: string[];
+}
+
+export interface ComponentListResponse<T extends ComponentListItem = ComponentListItem> {
+  items: T[];
+  pageInfo: PaginationInfo;
+  totalFiltered: number;
+  summary: CompareSummary;
+  /** Keys of every item that matches the current search, filter and dismissal. */
+  filteredKeys: string[];
+}
+
+export interface CompareRequest {
+  source: EnvironmentId;
+  target: EnvironmentId;
+}
+
+export type ProgressStep =
+  | "connecting"
+  | "extracting-routines"
+  | "extracting-definitions"
+  | "extracting-tables"
+  | "extracting-config-records"
+  | "extracting-t24-checks"
+  | "comparing";
+
+export type CompareStreamEvent =
+  | { type: "progress"; step: ProgressStep }
+  | { type: "result"; summary: CompareSummary }
+  | { type: "error"; message: string }
+  | { type: "done" };
+
+export interface RoutineDetailRequest {
+  source: EnvironmentId;
+  target: EnvironmentId;
+  name: string;
+}
+
+export interface RoutineDetailResponse {
+  key: string;
+  name: string;
+  module: ModuleName;
+  status: ComparisonStatus;
+  language: RoutineLanguage;
+  error: string | null;
+  rows: RoutineDiffRow[];
+}
+
+export interface DefinitionDetailRequest {
+  source: EnvironmentId;
+  target: EnvironmentId;
+  kind: DefinitionKind;
+  name: string;
+}
+
+export interface ConfigRecordDetailRequest {
+  source: EnvironmentId;
+  target: EnvironmentId;
+  id: string;
+}
+
+export interface RecordDetailResponse {
+  key: string;
+  name: string;
+  module: ModuleName;
+  status: ComparisonStatus;
+  error: string | null;
+  fields: MultiValueFieldDiff[];
+}
+
+export interface MigrationCheckDetailRequest {
+  source: EnvironmentId;
+  target: EnvironmentId;
+  name: string;
+}
+
+export interface MigrationCheckDetailResponse {
+  key: string;
+  name: string;
+  componentType: string;
+  category: CheckCategory;
+  module: ModuleName;
+  status: ComparisonStatus;
+  error: string | null;
+  fields: MultiValueFieldDiff[];
+  findings: CheckFinding[];
+}
+
+export interface TableDetailRequest {
+  source: EnvironmentId;
+  target: EnvironmentId;
+  name: string;
+}
+
+export interface TableDetailResponse {
+  key: string;
+  name: string;
+  module: ModuleName;
+  status: ComparisonStatus;
+  error: string | null;
+  rows: TableFieldDiffRow[];
+}
+
 export type PaginationItem = number | "ellipsis";
+
+export type ExportScope = "filtered" | "selected";
+
+export interface ExportRequest extends ComponentListRequest {
+  component: ComponentType;
+  scope: ExportScope;
+  selectedKeys?: string[];
+}
+
+export interface ExportResponse {
+  columns: string[];
+  rows: string[][];
+}
 
 export type ExportFormat = "csv" | "xlsx";
 
-export type ExportScope = "filtered" | "selected" | "row";
-
-export type ViewMode = "records" | "differences";
-
-/** Import files as new environments, replace the selected environment, or add rows to it. */
-export type ImportTarget = "new" | "replace" | "add";
+export interface ExportFilenameInput {
+  source: string;
+  target: string;
+  component: ComponentType;
+  format: ExportFormat;
+  scope: ExportScope;
+  count?: number;
+}

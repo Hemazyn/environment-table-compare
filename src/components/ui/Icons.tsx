@@ -82,26 +82,29 @@ export function SearchIcon(props: IconProps) {
   );
 }
 
-export function UploadIcon(props: IconProps) {
+export function FileTextIcon(props: IconProps) {
   return (
     <Icon {...props}>
-      <path d="M12 16V4M7 9l5-5 5 5M20 16v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3" />
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+      <path d="M14 2v6h6M8 13h8M8 17h5" />
     </Icon>
   );
 }
 
-export function TrashIcon(props: IconProps) {
+export function FileSpreadsheetIcon(props: IconProps) {
   return (
     <Icon {...props}>
-      <path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6" />
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+      <path d="M14 2v6h6M8 13h8M8 17h8M12 13v8" />
     </Icon>
   );
 }
 
-export function DownloadIcon(props: IconProps) {
+export function ViewIcon(props: IconProps) {
   return (
     <Icon {...props}>
-      <path d="M12 4v12M7 11l5 5 5-5M5 20h14" />
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+      <circle cx="12" cy="12" r="3" />
     </Icon>
   );
 }
@@ -123,28 +126,11 @@ export function SunIcon(props: IconProps) {
   );
 }
 
-export function SparklesIcon(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3ZM19 3v4M21 5h-4M5 17v4M7 19H3" />
-    </Icon>
-  );
-}
-
 export function AlertTriangleIcon(props: IconProps) {
   return (
     <Icon {...props}>
       <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
       <path d="M12 9v4M12 17h.01" />
-    </Icon>
-  );
-}
-
-export function LockIcon(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <rect x="5" y="11" width="14" height="10" rx="2" />
-      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
     </Icon>
   );
 }
@@ -186,49 +172,6 @@ export function ChevronsUpDownIcon(props: IconProps) {
   return (
     <Icon {...props}>
       <path d="m7 15 5 5 5-5M7 9l5-5 5 5" />
-    </Icon>
-  );
-}
-
-export function FileTextIcon(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
-      <path d="M14 2v6h6M8 13h8M8 17h5" />
-    </Icon>
-  );
-}
-
-export function FileSpreadsheetIcon(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
-      <path d="M14 2v6h6M8 13h8M8 17h8M12 13v8" />
-    </Icon>
-  );
-}
-
-export function PencilIcon(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
-    </Icon>
-  );
-}
-
-export function PanelLeftIcon(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <path d="M9 4v16" />
-    </Icon>
-  );
-}
-
-export function ChevronsLeftIcon(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <path d="m11 17-5-5 5-5M18 17l-5-5 5-5" />
     </Icon>
   );
 }

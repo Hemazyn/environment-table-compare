@@ -1,8 +1,8 @@
-# Environment Table Compare
+# T24 Environment Compare
 
-A browser-only web app that compares exports of the same table from different software environments, such as development, system integration testing (SIT) and user acceptance testing (UAT). Columns are dynamic: load any `.csv` or `.xlsx` table and pick the column that identifies each row.
+A web app that compares T24 (Temenos Transact) components between two environments: Development, System Integration Testing (SIT) and User Acceptance Testing (UAT). The user chooses a source and a target environment and presses **Compare**. The server extracts the components and returns the results. There are no file uploads.
 
-Built with Next.js (App Router), React, strict TypeScript, Tailwind CSS v4 and pnpm. Files are parsed, compared, deleted and exported in the browser. Nothing is sent to a server.
+Built with Next.js (App Router), React, strict TypeScript, Tailwind CSS v4 and pnpm.
 
 ## Setup
 
@@ -15,7 +15,7 @@ pnpm dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
-To try the app quickly, select **Load sample data** on the first screen. It creates 500 records for each of three environments.
+The app starts with the seeded mock connector. A visible **Demo data** badge shows that the results are simulated.
 
 ## Scripts
 
@@ -33,116 +33,240 @@ To try the app quickly, select **Load sample data** on the first screen. It crea
 
 ## Features
 
-### Import
+### Compare flow
 
-- Add `.csv` and `.xlsx` files with the file picker or by dropping them on the import panel.
-- The environments panel can be collapsed from its header or from the **Environments** button in the app header. When it is hidden, the table views use the full width and a **Show environments** bar reopens it. Collapsing moves keyboard focus to the header toggle.
-- **Import as** chooses the destination:
-  - **New environment** (default): select or drop several files at once. Each file becomes one environment.
-  - **Replace selected**: select or drop one file. It replaces the rows and columns of the selected environment, keeps that environment's name, clears its deleted-row markers and resets the Records view. A multi-file drop in this mode shows an error and changes nothing.
-  - **Add to selected**: select or drop one or more files. A row whose identifier matches a row in the environment updates that row in place. If that row was deleted in this session, it becomes active again. Rows with new identifiers are appended to the end. Identifiers may not repeat inside one file. Every file must have the same column names as the environment (any order). The current view and other rows stay as they are. The source label shows the combined file names. Multiple files are applied in order.
-- After a replacement, **Import as** returns to **New environment**. **Add to selected** stays selected so more files can be added. Selecting, removing or loading sample environments resets the target to **New environment**. If an import fails validation, the current environments stay unchanged.
-- Rename, select and remove environments. Choose one baseline and one identifier column.
-- Clear errors are shown for:
-  - empty files or tables without data rows
-  - unsupported file types
-  - empty column names and repeated column names
-  - data past the last named column
-  - missing identifier column, empty identifiers and repeated identifiers
-  - no column that can identify every row
-  - more than one file when replacing the selected environment
-  - columns that do not match the selected environment when adding rows
-- The first imported table gets an inferred identifier (common names such as `id` or `record_id` first, then any column with unique, non-empty values). Later files must contain that column and pass the same checks.
+- Two custom dropdowns choose the source environment and the target environment. The same environment cannot be chosen on both sides.
+- **Compare** starts a server-side comparison and shows clear progress steps:
+  1. Connecting to environments
+  2. Extracting routines
+  3. Extracting VERSION and ENQUIRY definitions
+  4. Extracting table structures
+  5. Extracting configuration records
+  6. Extracting T24 migration records
+  7. Comparing results
+- Progress is streamed as newline-delimited JSON from one request. Results are fetched again from stateless route handlers, so nothing depends on server memory between requests. This works on Vercel serverless functions.
+- **Summary** cards show matching, different, only in source and only in target. A separate **Extraction failed** count and a warning banner appear when an extraction partly fails. A failed extraction is never counted as matching.
+- Results are grouped by module: Customer, Account, Arrangement Architecture, Lending, Funds Transfer, Standing Orders, Close of Business, and Other. The module filter uses these groups.
 
-### Views
+### Component types
 
-- **Records** shows every active row in the selected environment. You can search all columns or one column, filter by row status against the baseline and sort by any column.
-- **Differences** compares the selected environment with the baseline. It shows:
-  - missing rows
-  - extra rows
-  - changed values (old value and new value)
-  - missing columns
-  - extra columns
+Five tabs show the component types:
 
-  Each type has a colour, a row tint and a text label. Search, difference type, column filter and column sorting work on the difference table. A summary strip shows the count for each type.
+1. **Routines**: InfoBasic and Java source code.
+2. **VERSION and ENQUIRY definitions**: their definition fields.
+3. **Table structures**: fields, field types, lengths and value structure (single, multi-value, sub-value).
+4. **Configuration records**: configuration records only, identified by `@ID`.
+5. **T24 migration checks**: metadata records from the T24 pre-deployment checklist, with rule-based findings.
 
-### Selection, delete and Undo
+#### T24 migration checks
 
-- Records rows have checkboxes and icon-only actions with tooltips and accessible names: export as CSV, export as XLSX, edit and delete.
-- **Edit** opens a custom dialog with every column of the row. The identifier must stay non-empty and unique among the other active rows. Saving updates the row in memory only, and the Records and Differences views update at once. Cancel, Escape and backdrop click close the dialog without saving; focus returns to the edit action.
-- The header checkbox selects the current page. **Select all matching rows** selects every row that matches the current search and filters, across all pages.
-- Selection stays when you move between pages. It is shown as a count and can be cleared.
-- Delete one row or several selected rows. A custom dialog always asks for confirmation first.
-- After a deletion, a notification offers **Undo** for the last delete batch. Undo puts rows back in their original positions.
-- Deleting changes the data in memory only. The parsed source rows and the original file never change. The Differences view recalculates immediately.
+The **T24 migration checks** tab compares these record types between the source and target environments:
+
+- **Environment parameters**: `OFS.SOURCE`, `IRIS.METADATA`
+- **Code packaging**: `EB.API`, `PGM.FILE`, `FILE.CONTROL`, `VERSION.CONTROL`, `COMPANY`, `INTERCO.PARAMETER`
+- **Local fields & metadata**: `LOCAL.REF.TABLE`, `LOCAL.TABLE`, `STANDARD.SELECTION`
+- **Batch & services**: `TSA.SERVICE`, `TSA.WORKLOAD.PROFILE`, `BATCH`
+- **Reference & security data**: `CURRENCY`, `COUNTRY`, `CATEGORY`, `TRANSACTION`, `FT.TXN.TYPE.CONDITION`, `USER`, `USER.SMS.GROUP`, `OVERRIDE.CLASS.DETAILS`
+
+Each row shows the record, component type, category, module, status and the number of errors and warnings. Open **View** to see check findings and side-by-side field positions. The checks flag these risks:
+
+- an endpoint, queue or file path in the target still points to a development value, or matches the source value
+- local field slot position differs, or two target local fields use the same slot
+- target `STANDARD.SELECTION` rebuild status is not `REBUILT`, or local fields differ while the selection is not rebuilt
+- a supporting record (`EB.API`, `PGM.FILE`, `FILE.CONTROL`, `STANDARD.SELECTION`, `VERSION.CONTROL`, `LOCAL.TABLE`, `LOCAL.REF.TABLE`) is missing in the target
+- `TSA.SERVICE` control status differs or is `AUTO` in UAT
+- `TSA.WORKLOAD.PROFILE` agent or thread counts differ
+- `BATCH` frequency, dependency or verification routine differs
+- security and user profiles differ: do not overwrite the target from a lower environment
+- reference data, multi-company setup or supporting record content differs
+- caches need clearing after deployment of metadata or code
+
+Check findings do not change any environment. They are shown on screen and included in CSV and `.xlsx` exports.
+
+The app never extracts or compares customer, account, balance or transaction records. Table comparison uses the table structure only. The connector interface has no method for table rows. Migration records are metadata only; no passwords, API keys or certificates are returned.
+
+### Multi-value and sub-value fields
+
+A T24 record field can have multi-value and sub-value positions. The comparison compares these position by position: field name, multi-value position and sub-value position. Two values are not joined into one string before comparison.
+
+The detail view shows both sides side by side:
+
+- Routines show source and target lines with changed lines highlighted.
+- Table structures show fields, types, lengths and value structures with changed cells highlighted.
+- VERSION, ENQUIRY and configuration records show fields with each multi-value and sub-value position, with changed positions highlighted.
+
+### Table, filters and pagination
+
+- 20 results per page. Pagination uses Previous, Next, first, last, neighbouring pages and ellipsis gaps.
+- Search, module filter, status filter and sorting run on the server.
+- Selection stays across pages. **Select all matching** selects every filtered result across all pages.
+- Clicking **View** opens a detail dialog. The dialog traps focus, closes on Escape or a backdrop click, and returns focus.
+
+### Dismiss and Undo
+
+- Dismiss one result or many selected results from the report.
+- Dismissal only changes the report in this browser session. It never changes an environment.
+- A notification offers **Undo** for the last dismissal batch. Undo puts the results back in the report.
 
 ### Export
 
-- Export one row from its row actions, the selected rows or all filtered rows.
-- Choose CSV or Excel (`.xlsx`).
-- CSV export uses Papa Parse; `.xlsx` export uses ExcelJS.
+- Export the selected results or all filtered results as CSV or `.xlsx`.
+- CSV uses Papa Parse; `.xlsx` uses ExcelJS.
 - Every header and body cell is protected against spreadsheet formula injection. Text that starts with `=`, `+`, `-`, `@`, a tab, a carriage return, or whitespace followed by one of those characters gets a leading apostrophe.
-- The file never leaves the browser. A local download starts directly.
+- The file never comes from an environment. A local download starts directly.
 
-### Pagination
-
-- 20 rows per page.
-- Previous and Next buttons, the first and last page, and the neighbours of the current page.
-- Large gaps become an ellipsis, for example `1 … 6 7 8 … 25`. A gap of only one page shows that page instead.
-- The footer shows text such as `Showing 121 to 140 of 500`.
-- Search, filters and sorting return to page 1. After a deletion the page is clamped, so the user never lands on an empty page.
-
-### Custom components
+### Themes and custom components
 
 No component library and no native `<select>` are used.
 
-- **Dropdown**: single choice, listbox roles, arrow-key navigation, Enter to select, Escape to close, outside-click close, disabled-option skipping and search for long lists (more than seven options by default).
-- **DataTable**: sticky header, horizontal scroll, optional checkboxes, header checkbox, row actions, empty state and loading state.
-- **Modal** provides focus trapping, Escape and backdrop close, scroll lock and focus return for **ConfirmDialog** and **EditRowDialog**.
-- **Pagination**, **ConfirmDialog**, **EditRowDialog**, **Button**, icons and **UndoToast** are also built for this app. All buttons use a pointer cursor and keep a visible keyboard focus ring.
-- Styling uses Tailwind CSS v4 classes in `className`. Light and dark tokens live in `src/app/globals.css`. The theme follows the system by default; the header button toggles it and stores the choice locally. Keyboard focus uses visible focus rings.
+- **Dropdown**: listbox roles, arrow keys, Enter, Escape, outside-click close, disabled-option skipping and search for long lists.
+- **DataTable**: sticky header, horizontal scroll, checkboxes, header checkbox, row actions, empty and loading states.
+- **Modal** provides focus trapping, Escape and backdrop close, scroll lock and focus return for the detail dialog.
+- **Pagination**, **Button**, icons, **UndoToast** and **StatusBadge** are built for this app. All buttons use a pointer cursor and keep a visible keyboard focus ring.
+- Light and dark tokens live in `src/app/globals.css`. The theme follows the system by default; the header button toggles it and stores the choice locally.
 
-### Sample data
+## Demo data: what is simulated
 
-`Load sample data` builds three invented environments with a fixed seed (`20261222`):
+The only implemented connector is `MockConnector` in `src/server/connectors/mock.ts`. Its data is seeded and invented, built from `src/server/connectors/mock-data.ts`. Each environment is generated separately for each request, so no state is kept between serverless requests.
 
-- Development: 500 records, the baseline.
-- System Integration Testing (SIT): 500 records with missing rows, extra rows, changed values and one extra column (`integration_batch`).
-- User Acceptance Testing (UAT): 500 records with missing rows, extra rows, changed values, a missing column (`manager`) and one extra column (`acceptance_notes`).
+For every environment it builds:
 
-All names, emails (`@example.test`), dates and other values are generated for the sample.
+- at least 520 routines, with InfoBasic and Java source
+- 70 VERSION definitions and 70 ENQUIRY definitions
+- 120 table structures
+- 160 configuration records with multi-value and sub-value fields
+- 60 or more T24 migration records, including local fields, `STANDARD.SELECTION`, `EB.API`, `TSA.SERVICE`, `TSA.WORKLOAD.PROFILE`, `BATCH`, `OFS.SOURCE`, reference data and security profiles
+
+The seeded recipes add deliberate differences for SIT and UAT:
+
+- routines, definitions, tables, configuration records and migration records that are only in source or only in target
+- changed routine lines
+- changed definition and configuration record field positions, including sub-values
+- changed table fields, field types, lengths and value structures
+- migration findings: development endpoints and paths left in SIT or UAT, a local field slot collision, a pending `STANDARD.SELECTION` rebuild, missing supporting records, changed service status and agent counts, changed batch dependencies, elevated test users and changed reference data
+- simulated read timeouts for a few items, so partial failures are shown as **Extraction failed**
+
+All names, values, routine sources, migration records and check findings are invented for the demo. The simulated credentials are reference names such as `CRED.DEV.OFS`; they are not real secrets.
+
+## Connecting a real T24 system
+
+`RealT24Connector` in `src/server/connectors/real-t24.ts` is a documented stub. It does not guess how a real T24/Temenos Transact system is accessed. The project owner must decide and document the access method, such as TAFJ, Temenos Service or a read-only export API.
+
+A real connector must implement the read-only `EnvironmentConnector` interface in `src/server/connectors/types.ts`:
+
+- `testConnection`
+- `listRoutines` / `getRoutine`
+- `listVersions` / `getVersion`
+- `listEnquiries` / `getEnquiry`
+- `listTables` / `getTableStructure`
+- `listConfigRecords` / `getConfigRecord`
+- `listMigrationRecords` / `getMigrationRecord`
+
+Each `list*` method returns one page. The connector must:
+
+- keep every call read-only and add no write operations
+- extract source code, definitions, table structures, configuration records and migration metadata only
+- return multi-value and sub-value positions as nested arrays
+- never read customer, account, balance or transaction records
+- never return passwords, API keys, certificates or other secrets in migration records
+- read credentials from server environment variables only
+
+Connection settings are read in `src/server/config.ts` from server environment variables. They are never sent to the browser. The environments route returns only `id`, `label` and `demo`.
+
+| Variable                                                   | Purpose                                                   |
+| ---------------------------------------------------------- | --------------------------------------------------------- |
+| `T24_CONNECTOR`                                            | Default connector for all environments: `mock` (default). |
+| `T24_DEV_CONNECTOR`                                        | Connector for Development: `mock` or `real`.              |
+| `T24_DEV_BASE_URL`                                         | Base URL for Development (server only).                   |
+| `T24_DEV_USERNAME`                                         | Read-only user for Development (server only).             |
+| `T24_DEV_PASSWORD`                                         | Password or token for Development (server only).          |
+| `T24_SIT_CONNECTOR`                                        | Same settings for System Integration Testing:             |
+| `T24_SIT_BASE_URL`, `T24_SIT_USERNAME`, `T24_SIT_PASSWORD` | `CONNECTOR`, `BASE_URL`, `USERNAME`, `PASSWORD`.          |
+| `T24_UAT_CONNECTOR`                                        | Same settings for User Acceptance Testing:                |
+| `T24_UAT_BASE_URL`, `T24_UAT_USERNAME`, `T24_UAT_PASSWORD` | `CONNECTOR`, `BASE_URL`, `USERNAME`, `PASSWORD`.          |
+
+When an environment uses the real connector, the stub throws a clear "not implemented" error. The screen shows that error and does not fall back to demo data.
+
+## API routes
+
+All route handlers are server-only, use the Node.js runtime and read no shared server state.
+
+| Route                               | Method | Purpose                                                    |
+| ----------------------------------- | ------ | ---------------------------------------------------------- |
+| `/api/environments`                 | GET    | Environment choices and demo flags. No credentials.        |
+| `/api/compare`                      | POST   | Streams progress events and the final summary as NDJSON.   |
+| `/api/compare/routines`             | POST   | Routines list with server search, filter, sort and page.   |
+| `/api/compare/definitions`          | POST   | VERSION and ENQUIRY definitions list.                      |
+| `/api/compare/tables`               | POST   | Table structures list.                                     |
+| `/api/compare/config-records`       | POST   | Configuration records list.                                |
+| `/api/compare/t24-checks`           | POST   | T24 migration records with rule-based findings.            |
+| `/api/compare/routine-detail`       | POST   | Side-by-side routine source with changed lines.            |
+| `/api/compare/definition-detail`    | POST   | Definition fields with position-by-position changes.       |
+| `/api/compare/table-detail`         | POST   | Side-by-side table fields with changed fields highlighted. |
+| `/api/compare/config-record-detail` | POST   | Configuration record fields with position changes.         |
+| `/api/compare/t24-check-detail`     | POST   | Migration record fields and check findings.                |
+| `/api/compare/export`               | POST   | Filtered or selected export rows.                          |
+
+List, detail and export requests accept `dismissed` keys. Dismissal is stored in browser state and sent with each request, so the stateless server returns the report without those results.
 
 ## Project structure
 
 ```text
 src/
 ├── app/
+│   ├── api/
+│   │   ├── environments/route.ts
+│   │   └── compare/
+│   │       ├── route.ts
+│   │       ├── routines/route.ts
+│   │       ├── definitions/route.ts
+│   │       ├── tables/route.ts
+│   │       ├── config-records/route.ts
+│   │       ├── t24-checks/route.ts
+│   │       ├── routine-detail/route.ts
+│   │       ├── definition-detail/route.ts
+│   │       ├── table-detail/route.ts
+│   │       ├── config-record-detail/route.ts
+│   │       ├── t24-check-detail/route.ts
+│   │       └── export/route.ts
 │   ├── globals.css              Tailwind import, light/dark tokens, theme mapping
 │   ├── icon.svg                 App icon
 │   ├── layout.tsx               Metadata, theme bootstrap, root layout
 │   └── page.tsx                 Server page that renders the client Workspace
 ├── components/
-│   ├── dialog/                  Modal, ConfirmDialog, EditRowDialog + barrel
+│   ├── dialog/                  Modal + barrel
 │   ├── dropdown/                Dropdown, index.ts, Dropdown.test.tsx
 │   ├── table/                   DataTable, Pagination, Checkbox + barrel
 │   ├── ui/                      Button, Icons + barrel
-│   ├── views/                   RecordsView, DifferencesView + barrel
-│   └── workspace/               Workspace, EnvironmentSidebar, EmptyLanding,
+│   └── workspace/               Workspace, ComparePanel, SummaryCards,
+│                                ComponentResultsView, DetailDialog, StatusBadge,
 │                                UndoToast, ThemeToggle + barrel, Workspace.test.tsx
-└── lib/
-    ├── types.ts                 Shared strict types
-    ├── pagination.ts            Page ranges, page info, clamped slices
-    ├── parsing.ts               CSV/XLSX parsing, identifier checks
-    ├── comparison.ts            Row, cell and column comparison, sorting/filtering
-    ├── records.ts               Record search, status filters, sorting
-    ├── export.ts                CSV/XLSX output and formula-injection protection
-    ├── sample-data.ts           Seeded sample generator
-    ├── workspace.ts             Pure environment state changes
-    ├── cn.ts                    className join helper
-    └── __tests__/               Logic tests
+├── lib/
+│   ├── types.ts                 Shared strict types
+│   ├── constants.ts             Component labels, modules, statuses, progress steps
+│   ├── pagination.ts            Page ranges, page info, clamped slices
+│   ├── export.ts                CSV/XLSX output and formula-injection protection
+│   ├── api.ts                   Browser calls to the route handlers
+│   ├── cn.ts                    className join helper
+│   └── __tests__/               Export and pagination tests
+└── server/
+    ├── config.ts                Server environment settings and connector factory
+    ├── http.ts                  Request validation and JSON responses
+    ├── connectors/
+    │   ├── types.ts             EnvironmentConnector interface and types
+    │   ├── mock.ts              MockConnector
+    │   ├── mock-data.ts         Seeded demo data generator
+    │   ├── mock-migration-data.ts  Seeded T24 migration records
+    │   └── real-t24.ts          Documented real connector stub
+    ├── compare/
+    │   ├── diff.ts              Line, multi-value position and table structure diffs
+    │   ├── checks.ts            T24 migration record comparison and rules
+    │   ├── engine.ts            Extraction and comparison for all component types
+    │   └── report.ts            Summary, filtering, sorting, export rows
+    └── __tests__/               Connector, comparison and route handler tests
 ```
 
-Parsing, comparison, export, preview/export filtering and pagination logic live in typed functions outside the components. There is no explicit `any` in the source.
+There is no explicit `any` in the source. The upload, file parsing, row editing and environment rename code was removed.
 
 ## Tests
 
@@ -152,12 +276,12 @@ pnpm test
 
 The suite covers:
 
-- **Comparison logic**: missing rows, extra rows, changed values, missing/extra columns, equal tables, whitespace changes, identifier matching, sorting, filtering and summaries.
-- **Pagination ranges**: ellipsis gaps, first/last pages, neighbours, clamping, zero rows, page info and slices.
-- **Dropdown**: combobox/listbox/option roles, mouse selection, arrow keys, Enter, Escape, outside click, search, empty search results and disabled options.
-- **Workspace UI**: custom confirm dialog, cancel, focus return, single row delete, no empty page, Undo restore, selection across pages, select-all matching rows and Differences updating after a Records delete; collapsing and reopening the environments panel; replacing the selected environment from a file upload; adding a file that restores a deleted row and adds a new row in the selected environment; editing a row with empty and repeated identifier validation and checking that the Differences count updates.
+- **Connector**: seeded data counts, pagination, deterministic data, multi-value positions, migration records, simulated failures, the real connector stub and environment choices without credentials.
+- **Comparison**: line diffs, multi-value and sub-value comparison by position, table field/type/value structure differences, all comparison statuses, partial failures never matching, summary with dismissals, T24 migration record comparison and rule findings, server-side search/filter/sort/pagination and exports.
+- **Route handlers**: environment route, validation errors, NDJSON progress stream and summary, list routes, T24 migration checks route, all detail routes, 404 detail, selected and filtered export.
+- **Screens**: demo badge, two environment dropdowns, compare progress steps, summary, five tabs, server-side filters, routine/table/configuration/T24 check detail highlights, dismiss with Undo, selection across pages, selected export and a stream error.
 - **Export**: formula-injection protection for CSV and XLSX, CSV escaping, workbook text cells, sheet names and file names.
-- **Parsing and workspace state**: CSV/XLSX parsing and errors, identifier validation, import rules, sample data counts/determinism, delete/restore, replacing an environment table, adding rows to an environment (column match, updating existing rows, restoring deleted rows, repeated identifiers in a file, source labels), editing a row in place and environment management.
+- **Pagination and Dropdown**: page ranges, clamping and slices; roles, keyboard navigation, search, disabled options and outside click.
 
 ## Quality commands
 
